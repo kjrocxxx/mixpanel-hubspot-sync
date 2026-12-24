@@ -2,7 +2,7 @@
 
 Puts product usage on the CRM record, every day, with no server.
 
-**Tools:** Murf.ai. Python, Mixpanel, HubSpot, GitHub Actions
+**Tools:** Python, Mixpanel, HubSpot, GitHub Actions
 
 ## The problem
 
