@@ -1,0 +1,64 @@
+# Example workflow. Copy to .github/workflows/ in a PRIVATE repository:
+# the last step commits data/, which includes contact email addresses.
+name: Mixpanel to HubSpot Sync
+
+on:
+  schedule:
+    # Runs daily at 06:00 UTC. GitHub may delay this by a few minutes under
+    # load — not guaranteed to the second, but reliably within the hour.
+    - cron: "0 6 * * *"
+  workflow_dispatch: # allows manual "Run workflow" trigger from the Actions tab
+    inputs:
+      backfill_days:
+        description: >-
+          One-time historical seed for the rolling-window usage properties
+          (7d, 14d - 0 = normal run). Pass at least 14 to cover every
+          configured window in one go. Seeds data/daily_aggregate_counts.json
+          via a single JQL query, then exits without touching individual
+          events or HubSpot at all - run a normal sync separately afterward.
+          Meant to be used once; leave at 0 for every regular run.
+        required: false
+        default: "0"
+
+concurrency:
+  # Prevents two executions (e.g. a manual re-run overlapping the daily
+  # schedule) from racing on the ledger commit/push, and from doubling up
+  # on Mixpanel's Query API rate limit (60 queries/hour) at the same time.
+  group: mixpanel-hubspot-sync
+  cancel-in-progress: false # queue behind the in-flight run rather than kill it mid-sync
+
+permissions:
+  contents: write # needed so the workflow can commit the updated ledger files
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run sync
+        env:
+          MIXPANEL_PROJECT_ID: ${{ secrets.MIXPANEL_PROJECT_ID }}
+          MIXPANEL_SA_USERNAME: ${{ secrets.MIXPANEL_SA_USERNAME }}
+          MIXPANEL_SA_SECRET: ${{ secrets.MIXPANEL_SA_SECRET }}
+          HUBSPOT_PRIVATE_APP_TOKEN: ${{ secrets.HUBSPOT_PRIVATE_APP_TOKEN }}
+          HUBSPOT_CUSTOM_EVENT_NAME: ${{ secrets.HUBSPOT_CUSTOM_EVENT_NAME }}
+          BACKFILL_DAYS: ${{ github.event.inputs.backfill_days || '0' }}
+        run: python -u sync.py # unbuffered stdout so log timestamps reflect real progress, not a batch flush at exit
+
+      - name: Commit updated ledger
+        run: |
+          git config user.name "mixpanel-hubspot-sync-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add data/processed_ids.json data/email_cache.json data/daily_aggregate_counts.json
+          git diff --quiet --cached || git commit -m "Update sync ledger [skip ci]"
+          git push
